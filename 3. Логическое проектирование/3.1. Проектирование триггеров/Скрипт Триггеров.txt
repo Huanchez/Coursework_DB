@@ -1,0 +1,99 @@
+-- Триггер №1: логирование статусов экземпляров
+CREATE OR REPLACE FUNCTION log_equipment_status() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.status IS NOT DISTINCT FROM NEW.status AND OLD.id_point IS NOT DISTINCT FROM NEW.id_point THEN
+        RETURN NEW;
+    END IF;
+    INSERT INTO status_history (id_instance, status, changed_at, changed_by, comment)
+    VALUES (NEW.id_instance, NEW.status, now(), NULL, CONCAT('auto:', TG_OP));
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_equipment_status_log
+AFTER INSERT OR UPDATE ON equipment_instance
+FOR EACH ROW
+EXECUTE FUNCTION log_equipment_status();
+
+-- Триггер №2: синхронизация статусов при выдаче/возврате
+CREATE OR REPLACE FUNCTION sync_rental_item_status() RETURNS trigger AS $$
+DECLARE
+    inst_status inventory_status;
+    issue_point integer;
+    return_point integer;
+BEGIN
+    SELECT status INTO inst_status FROM equipment_instance WHERE id_instance = NEW.id_instance FOR UPDATE;
+
+    IF inst_status IS NULL THEN
+        RAISE EXCEPTION 'Экземпляр % не найден', NEW.id_instance;
+    END IF;
+
+    SELECT id_point_issue, COALESCE(id_point_return, id_point_issue) INTO issue_point, return_point
+    FROM rental_contract WHERE id_contract = NEW.id_contract;
+
+    -- На выдачу
+    IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND NEW.status = 'issued' AND OLD.status IS DISTINCT FROM NEW.status) THEN
+        IF inst_status IN ('issued', 'written_off') THEN
+            RAISE EXCEPTION 'Экземпляр % уже выдан или списан', NEW.id_instance;
+        END IF;
+        UPDATE equipment_instance
+           SET status = 'issued',
+               id_point = issue_point
+         WHERE id_instance = NEW.id_instance;
+        RETURN NEW;
+    END IF;
+
+    -- На возврат
+    IF TG_OP = 'UPDATE' AND NEW.status = 'returned' AND OLD.status IS DISTINCT FROM NEW.status THEN
+        UPDATE equipment_instance
+           SET status = 'available',
+               id_point = return_point
+         WHERE id_instance = NEW.id_instance;
+        RETURN NEW;
+    END IF;
+
+    -- Поврежден → в ремонт
+    IF TG_OP = 'UPDATE' AND NEW.status = 'damaged' AND OLD.status IS DISTINCT FROM NEW.status THEN
+        UPDATE equipment_instance
+           SET status = 'in_repair'
+         WHERE id_instance = NEW.id_instance;
+        RETURN NEW;
+    END IF;
+
+    -- Утрата/списание
+    IF TG_OP = 'UPDATE' AND NEW.status IN ('lost', 'written_off') AND OLD.status IS DISTINCT FROM NEW.status THEN
+        UPDATE equipment_instance
+           SET status = 'written_off'
+         WHERE id_instance = NEW.id_instance;
+        RETURN NEW;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_rental_item_sync
+BEFORE INSERT OR UPDATE ON rental_item
+FOR EACH ROW
+EXECUTE FUNCTION sync_rental_item_status();
+
+-- Триггер №3: освобождение резерва при отмене брони
+CREATE OR REPLACE FUNCTION release_booking_instances() RETURNS trigger AS $$
+BEGIN
+    IF NEW.status IN ('cancelled', 'expired') AND OLD.status IS DISTINCT FROM NEW.status THEN
+        UPDATE equipment_instance
+           SET status = 'available'
+         WHERE id_instance IN (SELECT id_instance FROM booking_item WHERE id_booking = NEW.id_booking AND status = 'reserved');
+
+        UPDATE booking_item
+           SET status = 'available'
+         WHERE id_booking = NEW.id_booking AND status = 'reserved';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_booking_release
+AFTER UPDATE ON booking
+FOR EACH ROW
+EXECUTE FUNCTION release_booking_instances();

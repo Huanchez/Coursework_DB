@@ -1,0 +1,432 @@
+-- Скрипт создания БД проката спортивного инвентаря
+-- Сброс и установка схемы test
+DROP SCHEMA IF EXISTS test CASCADE;
+CREATE SCHEMA test;
+SET search_path TO test;
+
+-- Доменные типы
+CREATE TYPE equipment_kind AS ENUM ('ski', 'snowboard', 'boots', 'poles', 'helmet', 'goggles', 'gloves', 'protection', 'set');
+CREATE TYPE equipment_category AS ENUM ('kids', 'basic', 'premium');
+CREATE TYPE skill_level AS ENUM ('beginner', 'intermediate', 'advanced', 'expert');
+CREATE TYPE inventory_status AS ENUM ('available', 'reserved', 'issued', 'in_repair', 'ready', 'written_off');
+CREATE TYPE booking_status AS ENUM ('active', 'cancelled', 'converted', 'expired');
+CREATE TYPE rental_status AS ENUM ('open', 'closed', 'lost', 'cancelled');
+CREATE TYPE rental_item_status AS ENUM ('issued', 'returned', 'lost', 'damaged', 'written_off');
+CREATE TYPE maintenance_status AS ENUM ('diagnostics', 'in_work', 'ready', 'irreparable');
+CREATE TYPE payment_kind AS ENUM ('rent', 'deposit', 'fine', 'refund', 'damage');
+CREATE TYPE payment_method AS ENUM ('cash', 'card', 'online');
+CREATE TYPE interval_type AS ENUM ('hour', 'half_day', 'day', 'multi_day', 'week');
+CREATE TYPE transfer_status AS ENUM ('planned', 'in_transit', 'received', 'cancelled');
+CREATE TYPE penalty_kind AS ENUM ('delay', 'damage', 'loss');
+
+-- Таблица rental_point - Пункты и склад
+CREATE TABLE rental_point
+(
+    id_point serial PRIMARY KEY,
+    name character varying(80) UNIQUE NOT NULL,
+    point_type character varying(20) NOT NULL CHECK (point_type IN ('front', 'warehouse', 'workshop')),
+    location character varying(150) NOT NULL,
+    is_active boolean NOT NULL DEFAULT true
+);
+COMMENT ON TABLE rental_point IS 'Точки проката, склад и мастерская';
+COMMENT ON COLUMN rental_point.id_point IS 'Идентификатор точки';
+COMMENT ON COLUMN rental_point.name IS 'Название точки';
+COMMENT ON COLUMN rental_point.point_type IS 'Тип: фронт-прокат, склад, мастерская';
+COMMENT ON COLUMN rental_point.location IS 'Адрес или описание расположения';
+COMMENT ON COLUMN rental_point.is_active IS 'Признак активной точки';
+
+-- Таблица person - Человек
+CREATE TABLE person
+(
+    id_person serial PRIMARY KEY,
+    last_name character varying(60) NOT NULL,
+    first_name character varying(60) NOT NULL,
+    middle_name character varying(60),
+    phone character varying(20) UNIQUE NOT NULL,
+    email character varying(120) UNIQUE,
+    doc_type character varying(20) NOT NULL CHECK (doc_type IN ('passport', 'driver_license', 'id_card')),
+    doc_number character varying(30) UNIQUE NOT NULL,
+    date_birth date,
+    skill skill_level,
+    height_cm numeric(5,2) CHECK (height_cm IS NULL OR height_cm > 0),
+    weight_kg numeric(6,2) CHECK (weight_kg IS NULL OR weight_kg > 0),
+    boot_size numeric(4,1) CHECK (boot_size IS NULL OR boot_size > 0)
+);
+COMMENT ON TABLE person IS 'Персона - данные клиента или сотрудника';
+COMMENT ON COLUMN person.last_name IS 'Фамилия';
+COMMENT ON COLUMN person.first_name IS 'Имя';
+COMMENT ON COLUMN person.middle_name IS 'Отчество';
+COMMENT ON COLUMN person.phone IS 'Телефон';
+COMMENT ON COLUMN person.email IS 'Email';
+COMMENT ON COLUMN person.doc_type IS 'Тип документа, удостоверяющего личность';
+COMMENT ON COLUMN person.doc_number IS 'Номер документа';
+COMMENT ON COLUMN person.date_birth IS 'Дата рождения';
+COMMENT ON COLUMN person.skill IS 'Уровень катания';
+COMMENT ON COLUMN person.height_cm IS 'Рост (см)';
+COMMENT ON COLUMN person.weight_kg IS 'Вес (кг)';
+COMMENT ON COLUMN person.boot_size IS 'Размер ботинка';
+
+-- Таблица client - Клиент проката
+CREATE TABLE client
+(
+    id_client integer REFERENCES person(id_person) PRIMARY KEY,
+    client_type character varying(20) NOT NULL CHECK (client_type IN ('guest', 'regular', 'corporate', 'staff', 'group')),
+    consent boolean NOT NULL DEFAULT true,
+    note character varying(200)
+);
+COMMENT ON TABLE client IS 'Клиент проката';
+COMMENT ON COLUMN client.client_type IS 'Тип клиента: разовый, постоянный, корпоративный, сотрудник, группа';
+COMMENT ON COLUMN client.consent IS 'Согласие с правилами проката';
+COMMENT ON COLUMN client.note IS 'Дополнительная информация';
+
+-- Таблица employee - Сотрудник курорта
+CREATE TABLE employee
+(
+    id_employee integer REFERENCES person(id_person) PRIMARY KEY,
+    id_point integer REFERENCES rental_point(id_point),
+    position character varying(30) NOT NULL CHECK (position IN ('cashier', 'storekeeper', 'master', 'admin', 'manager')),
+    hire_date date NOT NULL,
+    dismiss_date date CHECK (dismiss_date IS NULL OR dismiss_date >= hire_date),
+    is_active boolean NOT NULL DEFAULT true
+);
+COMMENT ON TABLE employee IS 'Сотрудник курорта, работающий с прокатом';
+COMMENT ON COLUMN employee.id_point IS 'Основная точка работы сотрудника';
+COMMENT ON COLUMN employee.position IS 'Должность: кассир, кладовщик, мастер, администратор, менеджер';
+COMMENT ON COLUMN employee.hire_date IS 'Дата приема';
+COMMENT ON COLUMN employee.dismiss_date IS 'Дата увольнения';
+COMMENT ON COLUMN employee.is_active IS 'Признак активного сотрудника';
+
+-- Таблица equipment_model - Модель инвентаря
+CREATE TABLE equipment_model
+(
+    id_model serial PRIMARY KEY,
+    equipment equipment_kind NOT NULL,
+    category equipment_category NOT NULL,
+    brand character varying(80) NOT NULL,
+    model_name character varying(120) NOT NULL,
+    size_label character varying(40) NOT NULL,
+    length_cm numeric(5,1) CHECK (length_cm IS NULL OR length_cm > 0),
+    boot_size numeric(4,1) CHECK (boot_size IS NULL OR boot_size > 0),
+    weight_min numeric(5,1) CHECK (weight_min IS NULL OR weight_min > 0),
+    weight_max numeric(5,1) CHECK (weight_max IS NULL OR weight_max > 0),
+    height_min numeric(5,1) CHECK (height_min IS NULL OR height_min > 0),
+    height_max numeric(5,1) CHECK (height_max IS NULL OR height_max > 0),
+    recommended_skill skill_level,
+    deposit money NOT NULL CHECK (deposit > '0'::money),
+    description character varying(200),
+    UNIQUE (brand, model_name, size_label),
+    CHECK (weight_min IS NULL OR weight_max IS NULL OR weight_max >= weight_min),
+    CHECK (height_min IS NULL OR height_max IS NULL OR height_max >= height_min)
+);
+COMMENT ON TABLE equipment_model IS 'Каталог моделей и размерных вариантов инвентаря';
+COMMENT ON COLUMN equipment_model.equipment IS 'Тип инвентаря';
+COMMENT ON COLUMN equipment_model.category IS 'Категория: kids/basic/premium';
+COMMENT ON COLUMN equipment_model.brand IS 'Бренд';
+COMMENT ON COLUMN equipment_model.model_name IS 'Название модели';
+COMMENT ON COLUMN equipment_model.size_label IS 'Размер/длина/маркировка';
+COMMENT ON COLUMN equipment_model.length_cm IS 'Длина (см) для лыж/досок/палок';
+COMMENT ON COLUMN equipment_model.boot_size IS 'Размер ботинок (если применимо)';
+COMMENT ON COLUMN equipment_model.weight_min IS 'Мин. рекомендуемый вес';
+COMMENT ON COLUMN equipment_model.weight_max IS 'Макс. рекомендуемый вес';
+COMMENT ON COLUMN equipment_model.height_min IS 'Мин. рост';
+COMMENT ON COLUMN equipment_model.height_max IS 'Макс. рост';
+COMMENT ON COLUMN equipment_model.recommended_skill IS 'Рекомендованный уровень катания';
+COMMENT ON COLUMN equipment_model.deposit IS 'Базовый залог за единицу модели';
+COMMENT ON COLUMN equipment_model.description IS 'Описание/характеристики модели';
+
+-- Таблица tariff_plan - Тарифы
+CREATE TABLE tariff_plan
+(
+    id_tariff serial PRIMARY KEY,
+    equipment equipment_kind NOT NULL,
+    category equipment_category NOT NULL,
+    interval interval_type NOT NULL,
+    duration_hours integer NOT NULL CHECK (duration_hours > 0),
+    price money NOT NULL CHECK (price > '0'::money),
+    deposit_override money CHECK (deposit_override IS NULL OR deposit_override > '0'::money),
+    UNIQUE (equipment, category, interval)
+);
+COMMENT ON TABLE tariff_plan IS 'Тарифы по типу/категории инвентаря и интервалу аренды';
+COMMENT ON COLUMN tariff_plan.interval IS 'Интервал аренды: час, полдня, сутки и т.д.';
+COMMENT ON COLUMN tariff_plan.duration_hours IS 'Длительность интервала в часах';
+COMMENT ON COLUMN tariff_plan.deposit_override IS 'Залог, перекрывающий базовый для модели';
+
+-- Таблица equipment_instance - Экземпляр инвентаря
+CREATE TABLE equipment_instance
+(
+    id_instance serial PRIMARY KEY,
+    id_model integer REFERENCES equipment_model(id_model) NOT NULL,
+    inventory_code character varying(30) UNIQUE NOT NULL,
+    rfid_tag character varying(60) UNIQUE,
+    serial_number character varying(60) UNIQUE,
+    status inventory_status NOT NULL DEFAULT 'available',
+    id_point integer REFERENCES rental_point(id_point),
+    storage_cell character varying(40) NOT NULL,
+    acquired_at date,
+    purchase_price money CHECK (purchase_price IS NULL OR purchase_price > '0'::money),
+    condition_grade character varying(20) CHECK (condition_grade IS NULL OR condition_grade IN ('new', 'good', 'worn', 'broken')),
+    last_service_at date
+);
+COMMENT ON TABLE equipment_instance IS 'Конкретный экземпляр инвентаря';
+COMMENT ON COLUMN equipment_instance.id_model IS 'Модель/размерный вариант';
+COMMENT ON COLUMN equipment_instance.inventory_code IS 'Инвентарный номер/штрихкод';
+COMMENT ON COLUMN equipment_instance.rfid_tag IS 'RFID-метка';
+COMMENT ON COLUMN equipment_instance.serial_number IS 'Серийный номер';
+COMMENT ON COLUMN equipment_instance.status IS 'Статус экземпляра';
+COMMENT ON COLUMN equipment_instance.id_point IS 'Текущая точка размещения';
+COMMENT ON COLUMN equipment_instance.storage_cell IS 'Полка/ячейка хранения';
+COMMENT ON COLUMN equipment_instance.acquired_at IS 'Дата поступления';
+COMMENT ON COLUMN equipment_instance.purchase_price IS 'Закупочная стоимость';
+COMMENT ON COLUMN equipment_instance.condition_grade IS 'Состояние: new/good/worn/broken';
+COMMENT ON COLUMN equipment_instance.last_service_at IS 'Дата последнего сервиса';
+
+-- Таблица transfer - Перемещения между точками
+CREATE TABLE transfer
+(
+    id_transfer serial PRIMARY KEY,
+    id_point_from integer REFERENCES rental_point(id_point),
+    id_point_to integer REFERENCES rental_point(id_point),
+    status transfer_status NOT NULL DEFAULT 'planned',
+    created_at timestamp without time zone NOT NULL DEFAULT now(),
+    sent_at timestamp without time zone,
+    received_at timestamp without time zone,
+    created_by integer REFERENCES employee(id_employee)
+);
+COMMENT ON TABLE transfer IS 'Перемещение инвентаря между точками';
+COMMENT ON COLUMN transfer.id_point_from IS 'Откуда отправлен';
+COMMENT ON COLUMN transfer.id_point_to IS 'Куда отправлен';
+COMMENT ON COLUMN transfer.status IS 'Статус перемещения';
+COMMENT ON COLUMN transfer.created_at IS 'Создание заявки на перемещение';
+COMMENT ON COLUMN transfer.sent_at IS 'Время отгрузки';
+COMMENT ON COLUMN transfer.received_at IS 'Время приемки';
+COMMENT ON COLUMN transfer.created_by IS 'Сотрудник-инициатор';
+
+-- Таблица transfer_item - Экземпляры в перемещении
+CREATE TABLE transfer_item
+(
+    id_transfer integer REFERENCES transfer(id_transfer),
+    id_instance integer REFERENCES equipment_instance(id_instance),
+    PRIMARY KEY (id_transfer, id_instance),
+    UNIQUE (id_instance) DEFERRABLE INITIALLY IMMEDIATE
+);
+COMMENT ON TABLE transfer_item IS 'Состав перемещения инвентаря';
+COMMENT ON COLUMN transfer_item.id_instance IS 'Экземпляр, перемещаемый в рамках накладной';
+
+-- Таблица maintenance_request - Заявка в мастерскую
+CREATE TABLE maintenance_request
+(
+    id_request serial PRIMARY KEY,
+    id_instance integer REFERENCES equipment_instance(id_instance) NOT NULL,
+    id_point integer REFERENCES rental_point(id_point),
+    status maintenance_status NOT NULL DEFAULT 'diagnostics',
+    defect_description character varying(300) NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT now(),
+    started_at timestamp without time zone,
+    closed_at timestamp without time zone,
+    work_notes character varying(300),
+    work_cost money CHECK (work_cost IS NULL OR work_cost >= '0'::money),
+    created_by integer REFERENCES employee(id_employee)
+);
+COMMENT ON TABLE maintenance_request IS 'Диагностика и ремонт/обслуживание инвентаря';
+COMMENT ON COLUMN maintenance_request.id_instance IS 'Экземпляр в ремонте/ТО';
+COMMENT ON COLUMN maintenance_request.id_point IS 'Локация, куда вернется после работ';
+COMMENT ON COLUMN maintenance_request.status IS 'Статус заявки';
+COMMENT ON COLUMN maintenance_request.defect_description IS 'Описание дефекта';
+COMMENT ON COLUMN maintenance_request.created_at IS 'Дата создания заявки';
+COMMENT ON COLUMN maintenance_request.started_at IS 'Дата начала работ';
+COMMENT ON COLUMN maintenance_request.closed_at IS 'Дата завершения/решения';
+COMMENT ON COLUMN maintenance_request.work_notes IS 'Проведенные работы';
+COMMENT ON COLUMN maintenance_request.work_cost IS 'Стоимость работ/расходников';
+COMMENT ON COLUMN maintenance_request.created_by IS 'Сотрудник, создавший заявку';
+
+-- Таблица booking - Бронирование
+CREATE TABLE booking
+(
+    id_booking serial PRIMARY KEY,
+    id_client integer REFERENCES client(id_client) NOT NULL,
+    id_point integer REFERENCES rental_point(id_point) NOT NULL,
+    start_at timestamp without time zone NOT NULL,
+    end_at timestamp without time zone NOT NULL,
+    status booking_status NOT NULL DEFAULT 'active',
+    created_at timestamp without time zone NOT NULL DEFAULT now(),
+    prepaid_amount money CHECK (prepaid_amount IS NULL OR prepaid_amount >= '0'::money),
+    id_tariff integer REFERENCES tariff_plan(id_tariff),
+    comment character varying(200),
+    CHECK (end_at > start_at)
+);
+COMMENT ON TABLE booking IS 'Бронирования инвентаря с предоплатой';
+COMMENT ON COLUMN booking.id_client IS 'Клиент, оформивший бронь';
+COMMENT ON COLUMN booking.id_point IS 'Точка, где будет выдана бронь';
+COMMENT ON COLUMN booking.start_at IS 'Начало интервала брони';
+COMMENT ON COLUMN booking.end_at IS 'Окончание интервала брони';
+COMMENT ON COLUMN booking.status IS 'Статус брони';
+COMMENT ON COLUMN booking.prepaid_amount IS 'Внесенная предоплата';
+COMMENT ON COLUMN booking.id_tariff IS 'Выбранный тариф';
+
+-- Таблица booking_item - Экземпляры в бронировании
+CREATE TABLE booking_item
+(
+    id_booking integer REFERENCES booking(id_booking),
+    id_instance integer REFERENCES equipment_instance(id_instance),
+    status inventory_status NOT NULL DEFAULT 'reserved',
+    PRIMARY KEY (id_booking, id_instance),
+    UNIQUE (id_instance) DEFERRABLE INITIALLY IMMEDIATE
+);
+COMMENT ON TABLE booking_item IS 'Закрепленные экземпляры по бронированию';
+COMMENT ON COLUMN booking_item.id_instance IS 'Забронированный экземпляр';
+COMMENT ON COLUMN booking_item.status IS 'Текущий статус экземпляра в контексте брони';
+
+-- Таблица rental_contract - Договор аренды
+CREATE TABLE rental_contract
+(
+    id_contract serial PRIMARY KEY,
+    id_client integer REFERENCES client(id_client) NOT NULL,
+    id_booking integer UNIQUE REFERENCES booking(id_booking),
+    id_point_issue integer REFERENCES rental_point(id_point) NOT NULL,
+    id_point_return integer REFERENCES rental_point(id_point),
+    id_employee_issue integer REFERENCES employee(id_employee),
+    id_tariff integer REFERENCES tariff_plan(id_tariff),
+    status rental_status NOT NULL DEFAULT 'open',
+    start_at timestamp without time zone NOT NULL,
+    planned_return_at timestamp without time zone NOT NULL,
+    actual_return_at timestamp without time zone,
+    deposit_amount money CHECK (deposit_amount IS NULL OR deposit_amount >= '0'::money),
+    deposit_method payment_method,
+    comment character varying(200),
+    CHECK (planned_return_at > start_at),
+    CHECK (actual_return_at IS NULL OR actual_return_at >= start_at)
+);
+COMMENT ON TABLE rental_contract IS 'Договор аренды инвентаря';
+COMMENT ON COLUMN rental_contract.id_client IS 'Клиент, оформивший аренду';
+COMMENT ON COLUMN rental_contract.id_booking IS 'Связанная бронь (если была)';
+COMMENT ON COLUMN rental_contract.id_point_issue IS 'Точка выдачи';
+COMMENT ON COLUMN rental_contract.id_point_return IS 'Точка возврата';
+COMMENT ON COLUMN rental_contract.id_employee_issue IS 'Сотрудник, оформивший выдачу';
+COMMENT ON COLUMN rental_contract.id_tariff IS 'Примененный тариф';
+COMMENT ON COLUMN rental_contract.status IS 'Статус договора аренды';
+COMMENT ON COLUMN rental_contract.start_at IS 'Время выдачи';
+COMMENT ON COLUMN rental_contract.planned_return_at IS 'Плановое время возврата';
+COMMENT ON COLUMN rental_contract.actual_return_at IS 'Фактическое время возврата';
+COMMENT ON COLUMN rental_contract.deposit_amount IS 'Размер залога';
+COMMENT ON COLUMN rental_contract.deposit_method IS 'Способ внесения залога';
+
+-- Таблица rental_item - Экземпляры в аренде
+CREATE TABLE rental_item
+(
+    id_contract integer REFERENCES rental_contract(id_contract),
+    id_instance integer REFERENCES equipment_instance(id_instance),
+    status rental_item_status NOT NULL DEFAULT 'issued',
+    issued_at timestamp without time zone NOT NULL DEFAULT now(),
+    returned_at timestamp without time zone,
+    condition_out character varying(200),
+    condition_in character varying(200),
+    damage_fee money CHECK (damage_fee IS NULL OR damage_fee >= '0'::money),
+    late_fee money CHECK (late_fee IS NULL OR late_fee >= '0'::money),
+    PRIMARY KEY (id_contract, id_instance)
+);
+COMMENT ON TABLE rental_item IS 'Экземпляры, выданные по договору';
+COMMENT ON COLUMN rental_item.status IS 'Статус экземпляра в аренде';
+COMMENT ON COLUMN rental_item.issued_at IS 'Время выдачи конкретного экземпляра';
+COMMENT ON COLUMN rental_item.returned_at IS 'Время возврата экземпляра';
+COMMENT ON COLUMN rental_item.condition_out IS 'Состояние при выдаче';
+COMMENT ON COLUMN rental_item.condition_in IS 'Состояние при возврате';
+COMMENT ON COLUMN rental_item.damage_fee IS 'Удержание за повреждение';
+COMMENT ON COLUMN rental_item.late_fee IS 'Штраф за просрочку';
+
+CREATE UNIQUE INDEX uniq_rental_item_active ON rental_item(id_instance)
+    WHERE status IN ('issued', 'lost', 'written_off');
+
+-- Таблица penalty_rule - Справочник штрафов
+CREATE TABLE penalty_rule
+(
+    id_rule serial PRIMARY KEY,
+    kind penalty_kind NOT NULL,
+    name character varying(80) UNIQUE NOT NULL,
+    description character varying(200) NOT NULL,
+    amount_fixed money CHECK (amount_fixed IS NULL OR amount_fixed >= '0'::money),
+    amount_per_hour money CHECK (amount_per_hour IS NULL OR amount_per_hour >= '0'::money),
+    CHECK (COALESCE(amount_fixed, '0'::money) > '0'::money OR COALESCE(amount_per_hour, '0'::money) > '0'::money)
+);
+COMMENT ON TABLE penalty_rule IS 'Категории штрафов/удержаний';
+COMMENT ON COLUMN penalty_rule.kind IS 'Тип штрафа: просрочка, повреждение, утрата';
+COMMENT ON COLUMN penalty_rule.name IS 'Название правила';
+COMMENT ON COLUMN penalty_rule.description IS 'Описание условия';
+COMMENT ON COLUMN penalty_rule.amount_fixed IS 'Фиксированная сумма';
+COMMENT ON COLUMN penalty_rule.amount_per_hour IS 'Ставка за час просрочки';
+
+-- Таблица fine - Начисленные штрафы
+CREATE TABLE fine
+(
+    id_fine serial PRIMARY KEY,
+    id_contract integer REFERENCES rental_contract(id_contract) NOT NULL,
+    id_instance integer REFERENCES equipment_instance(id_instance),
+    id_rule integer REFERENCES penalty_rule(id_rule),
+    kind penalty_kind NOT NULL,
+    amount money NOT NULL CHECK (amount > '0'::money),
+    reason character varying(200),
+    charged_at timestamp without time zone NOT NULL DEFAULT now()
+);
+COMMENT ON TABLE fine IS 'Начисленные штрафы по аренде';
+COMMENT ON COLUMN fine.id_contract IS 'Договор, по которому начислен штраф';
+COMMENT ON COLUMN fine.id_instance IS 'Экземпляр, по которому применен штраф (если применимо)';
+COMMENT ON COLUMN fine.id_rule IS 'Правило, по которому рассчитан штраф';
+COMMENT ON COLUMN fine.kind IS 'Тип штрафа';
+COMMENT ON COLUMN fine.amount IS 'Сумма штрафа';
+COMMENT ON COLUMN fine.reason IS 'Причина/комментарий';
+
+-- Таблица payment - Платежи
+CREATE TABLE payment
+(
+    id_payment serial PRIMARY KEY,
+    id_contract integer REFERENCES rental_contract(id_contract),
+    id_booking integer REFERENCES booking(id_booking),
+    id_fine integer REFERENCES fine(id_fine),
+    payment_type payment_kind NOT NULL,
+    method payment_method NOT NULL,
+    amount money NOT NULL CHECK (amount > '0'::money),
+    paid_at timestamp without time zone NOT NULL DEFAULT now(),
+    comment character varying(200)
+);
+COMMENT ON TABLE payment IS 'Платежи по бронированиям, аренде и штрафам';
+COMMENT ON COLUMN payment.id_contract IS 'Договор аренды';
+COMMENT ON COLUMN payment.id_booking IS 'Бронь';
+COMMENT ON COLUMN payment.id_fine IS 'Связанный штраф';
+COMMENT ON COLUMN payment.payment_type IS 'Тип платежа: аренда, залог, штраф, возврат, повреждение';
+COMMENT ON COLUMN payment.method IS 'Метод оплаты';
+COMMENT ON COLUMN payment.amount IS 'Сумма платежа';
+COMMENT ON COLUMN payment.paid_at IS 'Дата платежа';
+
+-- Таблица writeoff - Списание инвентаря
+CREATE TABLE writeoff
+(
+    id_writeoff serial PRIMARY KEY,
+    id_instance integer REFERENCES equipment_instance(id_instance) UNIQUE NOT NULL,
+    writeoff_date date NOT NULL DEFAULT CURRENT_DATE,
+    cause character varying(150) NOT NULL,
+    residual_value money CHECK (residual_value IS NULL OR residual_value >= '0'::money),
+    document_ref character varying(60)
+);
+COMMENT ON TABLE writeoff IS 'Списанные экземпляры';
+COMMENT ON COLUMN writeoff.id_instance IS 'Списанный экземпляр';
+COMMENT ON COLUMN writeoff.writeoff_date IS 'Дата списания';
+COMMENT ON COLUMN writeoff.cause IS 'Причина списания';
+COMMENT ON COLUMN writeoff.residual_value IS 'Остаточная стоимость';
+COMMENT ON COLUMN writeoff.document_ref IS 'Номер акта/документа списания';
+
+-- Таблица status_history - История статусов экземпляра
+CREATE TABLE status_history
+(
+    id_history serial PRIMARY KEY,
+    id_instance integer REFERENCES equipment_instance(id_instance) NOT NULL,
+    status inventory_status NOT NULL,
+    changed_at timestamp without time zone NOT NULL DEFAULT now(),
+    changed_by integer REFERENCES employee(id_employee),
+    comment character varying(200)
+);
+COMMENT ON TABLE status_history IS 'История изменения статусов экземпляра';
+COMMENT ON COLUMN status_history.id_instance IS 'Экземпляр инвентаря';
+COMMENT ON COLUMN status_history.status IS 'Новый статус';
+COMMENT ON COLUMN status_history.changed_at IS 'Время изменения';
+COMMENT ON COLUMN status_history.changed_by IS 'Сотрудник, сменивший статус';
+COMMENT ON COLUMN status_history.comment IS 'Комментарий к смене статуса';
+
